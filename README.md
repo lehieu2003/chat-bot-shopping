@@ -13,31 +13,87 @@ Chatbot tư vấn mua quần áo thông minh giúp người dùng tìm kiếm s�
 
 ## Cài đặt
 
+### Phương pháp 1: Cài đặt thông thường
+
 1. Clone repository:
 
-```
+```bash
 git clone https://github.com/yourusername/fashion-advisor-chatbot.git
 cd fashion-advisor-chatbot
 ```
 
-2. Cài đặt các dependencies:
+1. Cài đặt các dependencies:
 
-```
+```bash
 npm install
 ```
 
-3. Tạo file .env trong thư mục gốc và cấu hình:
+1. Tạo file .env trong thư mục gốc và cấu hình:
 
-```
+```env
 PORT=3000
 MONGODB_URI=mongodb://localhost:27017/fashion-chatbot
+JWT_SECRET=your_jwt_secret_key_here
 ```
 
-4. Khởi động ứng dụng:
+1. Khởi động ứng dụng:
 
-```
+```bash
 npm start
 ```
+
+### Phương pháp 2: Sử dụng Docker
+
+1. Clone repository:
+
+```bash
+git clone https://github.com/yourusername/fashion-advisor-chatbot.git
+cd fashion-advisor-chatbot
+```
+
+1. Chạy ứng dụng với Docker Compose:
+
+```bash
+docker-compose up -d
+```
+
+1. Để dừng các container:
+
+```bash
+docker-compose down
+```
+
+1. Để xem logs:
+
+```bash
+docker-compose logs -f
+```
+
+1. Để khởi động lại:
+
+```bash
+docker-compose restart
+```
+
+#### Chi tiết Docker
+
+Ứng dụng này đã được cấu hình để dễ dàng chạy trong Docker với các tính năng:
+
+- Sử dụng Node.js Alpine image để tối ưu kích thước container
+- Kết nối tự động đến MongoDB container
+- Volume để dữ liệu MongoDB được bảo toàn khi khởi động lại
+- Các biến môi trường được cấu hình sẵn
+
+Script hỗ trợ:
+
+- `docker-start.ps1` (Windows PowerShell): Khởi động Docker containers
+- `docker-import-products.ps1` (Windows PowerShell): Nhập dữ liệu sản phẩm vào MongoDB
+
+Cấu trúc Docker:
+
+- Dockerfile: Cấu hình container Node.js
+- docker-compose.yml: Cấu hình dịch vụ Node.js và MongoDB
+- .dockerignore: Loại trừ các tệp không cần thiết
 
 ## Cách sử dụng
 
