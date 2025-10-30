@@ -488,7 +488,7 @@ exports.paymentCart = async (req, res) => {
             path: 'shoppingCart.product',
             model: 'Product'
         });
-        
+
         if (!user) {
             return res.status(404).json({
                 success: false,
@@ -504,32 +504,94 @@ exports.paymentCart = async (req, res) => {
             });
         }
 
-        // Calculate total amount
-        const totalAmount = user.shoppingCart.reduce((total, item) => {
+        // Validate all products in cart are still available
+        for (const item of user.shoppingCart) {
+            if (!item.product) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Some products in your cart are no longer available'
+                });
+            }
+            if (!item.product.inStock) {
+                return res.status(400).json({
+                    success: false,
+                    message: `Product "${item.product.name}" is out of stock`
+                });
+            }
+        }
+
+        // Calculate totals
+        const subtotal = user.shoppingCart.reduce((total, item) => {
             return total + (item.product.price * item.quantity);
         }, 0);
+        const shippingFee = 0; // Free shipping for now
+        const tax = 0; // No tax for now
+        const discount = 0; // No discount for now
+        const total = subtotal + shippingFee + tax - discount;
+
+        // Create order items with product snapshots
+        const Order = require('../models/Order');
+        const orderItems = user.shoppingCart.map(item => ({
+            product: item.product._id,
+            name: item.product.name,
+            price: item.product.price,
+            quantity: item.quantity,
+            size: item.size,
+            color: item.color,
+            imageUrl: item.product.imageUrl
+        }));
+
+        // Generate unique order number
+        const orderNumber = await Order.generateOrderNumber();
+
+        // Create order with pending status
+        const order = new Order({
+            user: userId,
+            orderNumber: orderNumber,
+            items: orderItems,
+            payment: {
+                method: paymentMethod.toLowerCase(),
+                status: 'pending',
+                amount: total,
+                currency: 'VND'
+            },
+            status: 'pending',
+            subtotal: subtotal,
+            shippingFee: shippingFee,
+            tax: tax,
+            discount: discount,
+            total: total
+        });
+
+        // Save order BEFORE processing payment
+        await order.save();
 
         if (paymentMethod === 'COD') {
-            // Process Cash on Delivery
-            // Here you would normally create an order in your database
-            
-            // Clear the cart after successful order
+            // For COD, mark order as processing immediately
+            order.status = 'processing';
+            order.payment.status = 'pending'; // Will be paid on delivery
+            await order.save();
+
+            // Clear cart only after order is saved
             user.shoppingCart = [];
             await user.save();
-            
+
             return res.json({
                 success: true,
                 message: 'Order placed successfully with Cash on Delivery',
-                orderTotal: totalAmount,
-                paymentMethod: 'COD'
+                order: {
+                    orderNumber: order.orderNumber,
+                    total: order.total,
+                    paymentMethod: 'COD'
+                }
             });
-        } 
+        }
         else if (paymentMethod === 'MOMO') {
             // Process MoMo payment
             const axios = require('axios');
-            const crypto = require('crypto');
             const momoConfig = require('../config/momoConfig');
-            
+            const { generateSignature } = require('../utils/momoHelper');
+
             let {
                 accessKey,
                 secretKey,
@@ -542,47 +604,52 @@ exports.paymentCart = async (req, res) => {
                 orderGroupId,
                 autoCapture,
                 lang,
+                apiUrl
             } = momoConfig;
 
+            // Validate required MoMo config
+            if (!accessKey || !secretKey || !partnerCode || !ipnUrl) {
+                return res.status(500).json({
+                    success: false,
+                    message: 'Payment gateway not properly configured'
+                });
+            }
+
             // Convert amount to string with no decimal places
-            const amount = String(Math.round(totalAmount));
-            const orderId = partnerCode + new Date().getTime();
-            const requestId = orderId;
+            const amount = String(Math.round(total));
+            const momoOrderId = partnerCode + new Date().getTime();
+            const requestId = momoOrderId;
 
-            // Create signature
-            const rawSignature =
-                'accessKey=' + accessKey +
-                '&amount=' + amount +
-                '&extraData=' + extraData +
-                '&ipnUrl=' + ipnUrl +
-                '&orderId=' + orderId +
-                '&orderInfo=' + orderInfo +
-                '&partnerCode=' + partnerCode +
-                '&redirectUrl=' + redirectUrl +
-                '&requestId=' + requestId +
-                '&requestType=' + requestType;
-
-            const signature = crypto
-                .createHmac('sha256', secretKey)
-                .update(rawSignature)
-                .digest('hex');
+            // Generate signature using helper
+            const signature = generateSignature({
+                accessKey,
+                amount,
+                extraData: extraData || '',
+                ipnUrl,
+                orderId: momoOrderId,
+                orderInfo: orderInfo || 'Payment for order ' + orderNumber,
+                partnerCode,
+                redirectUrl,
+                requestId,
+                requestType
+            }, secretKey);
 
             // Create request body
             const requestBody = JSON.stringify({
                 partnerCode: partnerCode,
-                partnerName: 'Test',
-                storeId: 'MomoTestStore',
+                partnerName: 'Fashion Chatbot',
+                storeId: 'FashionStore',
                 requestId: requestId,
                 amount: amount,
-                orderId: orderId,
-                orderInfo: orderInfo,
+                orderId: momoOrderId,
+                orderInfo: orderInfo || 'Payment for order ' + orderNumber,
                 redirectUrl: redirectUrl,
                 ipnUrl: ipnUrl,
-                lang: lang,
+                lang: lang || 'vi',
                 requestType: requestType,
                 autoCapture: autoCapture,
-                extraData: extraData,
-                orderGroupId: orderGroupId,
+                extraData: JSON.stringify({ orderNumber: orderNumber }), // Store our order number
+                orderGroupId: orderGroupId || '',
                 signature: signature,
             });
 
@@ -590,35 +657,53 @@ exports.paymentCart = async (req, res) => {
                 // Send request to MoMo
                 const response = await axios({
                     method: 'POST',
-                    url: 'https://test-payment.momo.vn/v2/gateway/api/create',
+                    url: apiUrl,
                     headers: {
                         'Content-Type': 'application/json',
                         'Content-Length': Buffer.byteLength(requestBody),
                     },
                     data: requestBody,
+                    timeout: 30000 // 30 second timeout
                 });
-                
-                // Store order information for callback processing
-                // In a real application, you would save this to your database
-                
+
+                // Store MoMo order ID in our order
+                order.payment.momoData = {
+                    orderId: momoOrderId,
+                    requestId: requestId,
+                    signature: signature
+                };
+                await order.save();
+
                 return res.json({
                     success: true,
                     paymentMethod: 'MOMO',
                     paymentUrl: response.data.payUrl,
-                    orderId: orderId,
-                    amount: amount,
-                    orderInfo: orderInfo
+                    order: {
+                        orderNumber: order.orderNumber,
+                        momoOrderId: momoOrderId,
+                        amount: amount
+                    }
                 });
             } catch (error) {
-                console.error('MoMo payment error:', error);
+                console.error('MoMo payment error:', error.message);
+
+                // Mark order as failed
+                order.payment.status = 'failed';
+                order.status = 'cancelled';
+                order.cancelReason = 'Payment gateway error: ' + error.message;
+                await order.save();
+
                 return res.status(500).json({
                     success: false,
                     message: 'Error processing MoMo payment',
                     error: error.message
                 });
             }
-        } 
+        }
         else {
+            // Invalid payment method - delete the order
+            await Order.deleteOne({ _id: order._id });
+
             return res.status(400).json({
                 success: false,
                 message: 'Invalid payment method. Please use COD or MOMO.'
@@ -636,44 +721,111 @@ exports.paymentCart = async (req, res) => {
 // Process MoMo payment callback
 exports.momoCallback = async (req, res) => {
     try {
-        console.log('MoMo callback received:', req.body);
-        
-        const { 
-            partnerCode, 
-            orderId, 
-            requestId, 
-            amount, 
-            orderInfo, 
+        const {
+            accessKey,
+            partnerCode,
+            orderId,
+            requestId,
+            amount,
+            orderInfo,
             orderType,
-            transId, 
-            resultCode, 
-            message, 
-            payType, 
-            responseTime, 
-            extraData, 
-            signature 
+            transId,
+            resultCode,
+            message,
+            payType,
+            responseTime,
+            extraData,
+            signature
         } = req.body;
-        
-        // Verify the transaction with the resultCode
-        if (resultCode === 0 || resultCode === '0') {
-            // Transaction successful
-            console.log('Payment successful for order:', orderId);
-            
-            // Here you would update your order status in the database
-            // and clear the user's cart after successful payment
-            
-            // Find user by order information
-            // This requires you to store the orderId with the user in a real application
-            // For demo purposes, we'll just log the successful transaction
-            
-            return res.status(204).send();
-        } else {
-            // Transaction failed
-            console.log('Payment failed for order:', orderId, 'Result code:', resultCode);
+
+        // Validate signature first (CRITICAL SECURITY CHECK)
+        const momoConfig = require('../config/momoConfig');
+        const { verifyCallbackSignature, isPaymentSuccessful } = require('../utils/momoHelper');
+
+        let isValidSignature = false;
+        try {
+            isValidSignature = verifyCallbackSignature(req.body, momoConfig.secretKey);
+        } catch (signatureError) {
+            console.error('MoMo signature verification error:', signatureError);
+            // Still return 204 to MoMo, but don't process the payment
             return res.status(204).send();
         }
+
+        if (!isValidSignature) {
+            console.error('SECURITY ALERT: Invalid MoMo callback signature received!', {
+                orderId,
+                transId,
+                receivedSignature: signature
+            });
+            // Return 204 to prevent MoMo from retrying, but don't process
+            return res.status(204).send();
+        }
+
+        // Extract our order number from extraData
+        let orderNumber = null;
+        if (extraData) {
+            try {
+                const parsedExtraData = JSON.parse(extraData);
+                orderNumber = parsedExtraData.orderNumber;
+            } catch (e) {
+                console.error('Error parsing extraData:', e);
+            }
+        }
+
+        // Find order by MoMo order ID
+        const Order = require('../models/Order');
+        const order = await Order.findOne({
+            'payment.momoData.orderId': orderId
+        }).populate('user');
+
+        if (!order) {
+            console.error('Order not found for MoMo orderId:', orderId);
+            return res.status(204).send();
+        }
+
+        // Update order with callback data
+        order.payment.momoData = {
+            ...order.payment.momoData,
+            transactionId: transId,
+            resultCode: resultCode,
+            message: message
+        };
+        order.payment.transactionId = transId;
+
+        // Check if payment was successful
+        if (isPaymentSuccessful(resultCode)) {
+            // Payment successful
+            order.payment.status = 'completed';
+            order.payment.paidAt = new Date();
+            order.status = 'processing'; // Move to processing state
+
+            await order.save();
+
+            // Clear user's cart after successful payment
+            if (order.user) {
+                const User = require('../models/User');
+                await User.findByIdAndUpdate(order.user._id, {
+                    $set: { shoppingCart: [] }
+                });
+            }
+
+            console.log(`Payment successful for order ${order.orderNumber} (MoMo ID: ${orderId})`);
+        } else {
+            // Payment failed
+            order.payment.status = 'failed';
+            order.status = 'cancelled';
+            order.cancelReason = `Payment failed: ${message} (Code: ${resultCode})`;
+
+            await order.save();
+
+            console.log(`Payment failed for order ${order.orderNumber}: ${message} (Code: ${resultCode})`);
+        }
+
+        // Always return 204 to MoMo to acknowledge receipt
+        return res.status(204).send();
     } catch (error) {
         console.error('Error processing MoMo callback:', error);
+        // Still return 204 to prevent MoMo from retrying on our errors
         return res.status(204).send();
     }
 };

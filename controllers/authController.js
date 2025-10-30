@@ -79,30 +79,17 @@ exports.login = async (req, res) => {
                 id: user.id
             }
         };
-        
-        // Ensure JWT_SECRET is available
-        const jwtSecret = process.env.JWT_SECRET || 'default_jwt_secret';
-        console.log('Using JWT secret:', jwtSecret ? 'Secret is set' : 'Warning: Using default secret');
-        
+
         jwt.sign(
             payload,
-            jwtSecret,
+            process.env.JWT_SECRET,
             { expiresIn: '24h' },
             (err, token) => {
                 if (err) {
                     console.error('JWT signing error:', err);
-                    throw err;
+                    return res.status(500).json({ message: 'Error generating authentication token' });
                 }
-                console.log('JWT token generated successfully');
-                
-                // Check the token is valid by verifying it
-                try {
-                    const decoded = jwt.verify(token, jwtSecret);
-                    console.log('Token verified successfully');
-                } catch (verifyErr) {
-                    console.error('Token verification failed:', verifyErr);
-                }
-                
+
                 res.json({
                     token,
                     user: {

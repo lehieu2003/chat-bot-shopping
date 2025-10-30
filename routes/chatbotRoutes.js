@@ -2,12 +2,25 @@ const express = require('express');
 const router = express.Router();
 const chatController = require('../controllers/chatController');
 const auth = require('../middleware/auth');
+const {
+    messageValidation,
+    addToCartValidation,
+    updateCartValidation,
+    removeFromCartValidation,
+    searchProductsValidation,
+    paymentValidation
+} = require('../middleware/validators/chatValidator');
+const { chatLimiter, paymentLimiter } = require('../middleware/rateLimiter');
 
-// Apply auth middleware to all chatbot routes
+// MoMo callback endpoint (must be BEFORE auth middleware)
+// This endpoint is called by MoMo's servers, not by authenticated users
+router.post('/momo/callback', chatController.momoCallback);
+
+// Apply auth middleware to all other chatbot routes
 router.use(auth);
 
-// Endpoint xử lý tin nhắn
-router.post('/message', chatController.processMessage);
+// Endpoint xử lý tin nhắn (with rate limiting)
+router.post('/message', chatLimiter, messageValidation, chatController.processMessage);
 
 // Endpoint lấy lịch sử chat
 router.get('/history/:userId', chatController.getChatHistory);
@@ -16,7 +29,7 @@ router.get('/history/:userId', chatController.getChatHistory);
 router.put('/user/:userId', chatController.updateUser);
 
 // Endpoint lấy sản phẩm gợi ý
-router.get('/recommendations', chatController.getRecommendations);
+router.get('/recommendations', searchProductsValidation, chatController.getRecommendations);
 
 // Endpoint lấy thông tin chi tiết sản phẩm
 router.get('/product/:productId', chatController.getProductDetails);
@@ -24,29 +37,20 @@ router.get('/product/:productId', chatController.getProductDetails);
 // Endpoint lấy các sản phẩm tương tự
 router.get('/similar-products', chatController.getSimilarProducts);
 
-// Debug middleware for cart routes
-router.use('/cart*', (req, res, next) => {
-    console.log(`[DEBUG] ${req.method} ${req.originalUrl}`, req.params, req.body);
-    next();
-});
-
 // Endpoint thêm sản phẩm vào giỏ hàng
-router.post('/cart', chatController.addToCart);
+router.post('/cart', addToCartValidation, chatController.addToCart);
 
 // Endpoint lấy thông tin giỏ hàng
 router.get('/cart', chatController.getCart);
 
 // Endpoint cập nhật số lượng sản phẩm trong giỏ hàng
-router.put('/cart/update', chatController.updateCartItem);
+router.put('/cart/update', updateCartValidation, chatController.updateCartItem);
 
 // Endpoint xóa sản phẩm khỏi giỏ hàng
-router.delete('/cart/remove', chatController.removeCartItem);
+router.delete('/cart/remove', removeFromCartValidation, chatController.removeCartItem);
 
-// Endpoint for payment cart
-router.post('/cart/payment', chatController.paymentCart);
-
-// Endpoint for MoMo callback
-router.post('/momo/callback', chatController.momoCallback);
+// Endpoint for payment cart (with strict rate limiting)
+router.post('/cart/payment', paymentLimiter, paymentValidation, chatController.paymentCart);
 
 // Endpoint for checking MoMo transaction status
 router.post('/momo/check-status', chatController.checkMomoTransactionStatus);
